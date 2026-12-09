@@ -10,11 +10,14 @@ package io.axoniq.axonserver.connector.event.transformation.impl;
 
 import io.axoniq.axonserver.connector.event.transformation.Appender;
 import io.axoniq.axonserver.connector.event.transformation.impl.EventTransformationService.TransformationStream;
+import io.axoniq.axonserver.connector.impl.StreamClosedException;
 import io.axoniq.axonserver.grpc.event.Event;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * {@link Appender} implementation that uses the {@link TransformationStream} to interact with Axon Server
@@ -25,9 +28,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public class TransformationStreamAppender implements Appender {
 
     private final AtomicLong sequence;
-    private final AtomicLong ackSequence = new AtomicLong(-1L);
+    private final AtomicInteger unacknowledged = new AtomicInteger();
+    private final AtomicBoolean completeRequested = new AtomicBoolean();
     private final TransformationStream transformationStream;
-    private final AtomicReference<CompletableFuture<Long>> completeFuture = new AtomicReference<>();
+    private final CompletableFuture<Long> result = new CompletableFuture<>();
 
     /**
      * Constructs a {@link TransformationStreamAppender} based on the specified parameters.
@@ -39,78 +43,79 @@ public class TransformationStreamAppender implements Appender {
     TransformationStreamAppender(TransformationStream transformationStream, long currentSequence) {
         this.transformationStream = transformationStream;
         this.sequence = new AtomicLong(currentSequence);
-        this.transformationStream.onCompletedByServer(this::completedByServer);
+        this.transformationStream.onCompletedByServer(result::completeExceptionally);
     }
 
     @Override
     public CompletableFuture<Appender> deleteEvent(long token) {
-        checkCompleted();
-        long seq = sequence.incrementAndGet();
-        return transformationStream().deleteEvent(token, seq).thenRun(() -> acceptAck(seq)).thenApply(unused -> this);
+        long seq = nextSequence();
+        return transformationStream.deleteEvent(token, seq).thenApply(unused -> acknowledged());
     }
-
 
     @Override
     public CompletableFuture<Appender> replaceEvent(long token, Event replacement) {
-        checkCompleted();
-        long seq = sequence.incrementAndGet();
-        return transformationStream().replaceEvent(token, replacement, seq)
-                                     .thenRun(() -> acceptAck(seq))
-                                     .thenApply(unused -> this);
-    }
-
-    private void checkCompleted() {
-        CompletableFuture<Long> completed = completeFuture.get();
-        if (completed == null) {
-            return;
-        }
-        if (completed.isDone()) {
-            throw new TransformationStreamCompletedException();
-        }
-        if (completed.isCompletedExceptionally()) {
-            completed.join();
-        }
+        long seq = nextSequence();
+        return transformationStream.replaceEvent(token, replacement, seq).thenApply(unused -> acknowledged());
     }
 
     /**
-     * Returns a {@link CompletableFuture} that completes when all the change requests have been appended. The
-     * {@link CompletableFuture} will contain the last sequence of the transformation after last request has been
-     * appended.
+     * Returns a {@link CompletableFuture} that completes when Axon Server has acknowledged every change request
+     * appended so far, containing the last sequence of the transformation. Once that happens, the stream is
+     * completed. No change requests can be appended after this method is invoked.
      *
-     * @return a {@link CompletableFuture} that completes when all the change requests have been appended, containing
-     * the updated last sequence of the event transformation.
+     * @return a {@link CompletableFuture} that completes when all the change requests have been acknowledged,
+     * containing the updated last sequence of the event transformation.
      */
     public CompletableFuture<Long> complete() {
-        completeFuture.compareAndSet(null, new CompletableFuture<Long>()
-                .thenApply(seq -> {
-                    transformationStream.complete();
-                    return seq;
-                }));
-        checkComplete();
-        return completeFuture.get();
+        completeRequested.set(true);
+        checkDone();
+        return result;
     }
 
-    private TransformationStream transformationStream() {
-        return transformationStream;
-    }
-
-    private void acceptAck(long ackSeq) {
-        ackSequence.updateAndGet(current -> Math.max(current, ackSeq));
-        checkComplete();
-    }
-
-    private void checkComplete() {
-        CompletableFuture<Long> completed = completeFuture.get();
-        if (completed == null) {
-            return;
-        }
-        if (sequence.get() == ackSequence.get()) {
-            completed.complete(sequence.get());
+    /**
+     * Cancels the stream, failing the result of {@link #complete()} with the given {@code cause}.
+     *
+     * @param cause the reason for cancelling
+     */
+    void cancel(Throwable cause) {
+        completeRequested.set(true);
+        if (result.completeExceptionally(cause)) {
+            transformationStream.cancel(cause);
         }
     }
 
-    private void completedByServer(Throwable error) {
-        completeFuture.compareAndSet(null, new CompletableFuture<>());
-        completeFuture.get().completeExceptionally(error);
+    private long nextSequence() {
+        if (result.isCompletedExceptionally()) {
+            throw new StreamClosedException(failureOf(result));
+        }
+        if (completeRequested.get()) {
+            throw new TransformationStreamCompletedException("The transformation stream has already been completed");
+        }
+        unacknowledged.incrementAndGet();
+        return sequence.incrementAndGet();
+    }
+
+    private Appender acknowledged() {
+        unacknowledged.decrementAndGet();
+        checkDone();
+        return this;
+    }
+
+    private void checkDone() {
+        if (completeRequested.get() && unacknowledged.get() == 0 && result.complete(sequence.get())) {
+            transformationStream.complete();
+        }
+    }
+
+    private static Throwable failureOf(CompletableFuture<?> future) {
+        try {
+            future.get();
+            return null;
+        } catch (ExecutionException e) {
+            return e.getCause();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return e;
+        }
     }
 }

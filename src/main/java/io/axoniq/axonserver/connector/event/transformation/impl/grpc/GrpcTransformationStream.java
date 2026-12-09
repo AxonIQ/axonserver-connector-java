@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.annotation.Nonnull;
@@ -38,7 +39,17 @@ public class GrpcTransformationStream implements TransformationStream {
     private final StreamObserver<TransformRequest> requestStreamObserver;
     private final AtomicReference<Consumer<Throwable>> onCompletedByServerListener = new AtomicReference<>();
     private final AtomicReference<Throwable> completed = new AtomicReference<>();
+    private final AtomicBoolean completedByClient = new AtomicBoolean();
 
+    /**
+     * Constructs a {@link GrpcTransformationStream}.
+     *
+     * @param transformationId        the identifier of the transformation
+     * @param requestStreamObserver   the observer to send the transformation requests to
+     * @param ackListenerRegistration registers the listener for acknowledged transformation sequences
+     * @param onCompleteRegistration  registers the listener for the server closing the stream, receiving the error
+     *                                when the server failed the stream, or {@code null} when it completed it
+     */
     public GrpcTransformationStream(String transformationId,
                                     StreamObserver<TransformRequest> requestStreamObserver,
                                     Consumer<Consumer<Long>> ackListenerRegistration,
@@ -86,6 +97,7 @@ public class GrpcTransformationStream implements TransformationStream {
 
     @Override
     public CompletableFuture<Void> replaceEvent(long token, Event event, long sequence) {
+        checkCompleted();
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         pendingRequests.put(sequence, completableFuture);
         logger.trace("Sending replace event {} to Axon Server.", token);
@@ -106,8 +118,19 @@ public class GrpcTransformationStream implements TransformationStream {
 
     @Override
     public void complete() {
-        completed.compareAndSet(null, new RuntimeException("Completed by the client"));
-        requestStreamObserver.onCompleted();
+        if (completedByClient.compareAndSet(false, true)) {
+            completed.compareAndSet(null, new RuntimeException("Completed by the client"));
+            requestStreamObserver.onCompleted();
+        }
+    }
+
+    @Override
+    public void cancel(Throwable cause) {
+        if (completedByClient.compareAndSet(false, true)) {
+            completed.compareAndSet(null, cause);
+            completePending(cause);
+            requestStreamObserver.onError(cause);
+        }
     }
 
     @Override
@@ -116,8 +139,21 @@ public class GrpcTransformationStream implements TransformationStream {
     }
 
     private void completedByServer(Throwable error) {
+        boolean expected = completedByClient.get() && pendingRequests.isEmpty();
+        if (error == null) {
+            if (expected) {
+                logger.trace("Transformation stream completed by server.");
+                return;
+            }
+            String message = "The server unexpectedly completed the transformation stream";
+            logger.warn(message);
+            error = new NonTransientException(message);
+        } else if (expected) {
+            logger.debug("Transformation stream failed by server after the client completed it.", error);
+        } else {
+            logger.warn("Transformation stream failed by server.", error);
+        }
         completed.compareAndSet(null, error);
-        logger.warn("Transformation stream completed by server with error: ", error);
         completePending(error);
         Consumer<Throwable> completedByServerCallback = onCompletedByServerListener.get();
         if (completedByServerCallback != null) {
