@@ -24,8 +24,6 @@ import io.axoniq.axonserver.grpc.event.TransformRequestAck;
 import io.axoniq.axonserver.grpc.event.Transformation;
 import io.axoniq.axonserver.grpc.event.TransformationId;
 import io.grpc.stub.StreamObserver;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,8 +37,6 @@ import javax.annotation.Nonnull;
  * @since 2023.0.0
  */
 public class GrpcEventTransformationService implements EventTransformationService {
-
-    private final Logger logger = LoggerFactory.getLogger(GrpcEventTransformationService.class);
 
     private final EventTransformationServiceGrpc.EventTransformationServiceStub stub;
 
@@ -106,8 +102,12 @@ public class GrpcEventTransformationService implements EventTransformationServic
         );
     }
 
+    /*
+     * The onClosed callback receives the error when the server fails the stream, and null when the server completes
+     * it. The GrpcTransformationStream decides whether a completion was expected.
+     */
     private StreamObserver<TransformRequestAck> responseObserver(Consumer<Long> ackListenerSupplier,
-                                                                 Consumer<Throwable> onError) {
+                                                                 Consumer<Throwable> onClosed) {
         return new StreamObserver<TransformRequestAck>() {
             @Override
             public void onNext(TransformRequestAck value) {
@@ -116,16 +116,12 @@ public class GrpcEventTransformationService implements EventTransformationServic
 
             @Override
             public void onError(Throwable t) {
-                logger.warn("Transformation failed by server", t);
-                onError.accept(t);
+                onClosed.accept(t);
             }
 
             @Override
             public void onCompleted() {
-                String message = "The server unexpectedly completed the transformation stream";
-                NonTransientException e = new NonTransientException(message);
-                logger.warn(message, e);
-                onError.accept(e);
+                onClosed.accept(null);
             }
         };
     }
