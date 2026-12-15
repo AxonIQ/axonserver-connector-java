@@ -17,12 +17,15 @@ import io.axoniq.axonserver.grpc.event.dcb.StreamEventsResponse;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 
 /**
  * {@link Iterable} of the events of a Dynamic Consistency Boundary (DCB) based event store with a sequence between a
- * first and a last sequence, both inclusive. Each iterator opens its own stream to Axon Server, and closes it once the
- * last sequence has been read.
+ * first and a last sequence, both inclusive. When the last sequence is beyond the last event in the event store, the
+ * iteration ends at the last event in the event store at the time the iterator is created. Each iterator opens its own
+ * stream to Axon Server, and closes it once the last sequence has been read. Iterators are {@link AutoCloseable}, to
+ * allow closing the stream when the iteration is abandoned before the last sequence.
  *
  * @author Marc Gathier
  * @since 2026.2.0
@@ -53,20 +56,46 @@ public class SequenceRangeEvents implements Iterable<SequencedEvent> {
         if (firstSequence > lastSequence) {
             return Collections.emptyIterator();
         }
+        DcbEventChannel channel = eventChannel.get();
+        // the stream tails the event store, so never wait for events beyond the current last event
+        long last = Math.min(lastSequence, lastEventSequence(channel));
+        if (firstSequence > last) {
+            return Collections.emptyIterator();
+        }
         StreamEventsRequest request = StreamEventsRequest.newBuilder()
                                                          .setFromSequence(firstSequence)
                                                          .build();
-        return new RangeIterator(eventChannel.get().stream(request, BUFFER_SIZE));
+        return new RangeIterator(channel.stream(request, BUFFER_SIZE), last);
     }
 
-    private class RangeIterator implements Iterator<SequencedEvent> {
+    private static long lastEventSequence(DcbEventChannel channel) {
+        try {
+            return channel.head().get().getSequence() - 1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while retrieving the head of the event store", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("Unable to retrieve the head of the event store", e.getCause());
+        }
+    }
+
+    private static class RangeIterator implements Iterator<SequencedEvent>, AutoCloseable {
 
         private final ResultStream<StreamEventsResponse> stream;
+        private final long lastSequence;
         private SequencedEvent next;
         private boolean done;
 
-        private RangeIterator(ResultStream<StreamEventsResponse> stream) {
+        private RangeIterator(ResultStream<StreamEventsResponse> stream, long lastSequence) {
             this.stream = stream;
+            this.lastSequence = lastSequence;
+        }
+
+        @Override
+        public void close() {
+            done = true;
+            next = null;
+            stream.close();
         }
 
         @Override

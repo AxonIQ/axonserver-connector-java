@@ -51,15 +51,13 @@ public class DcbTransformationStreamAppender implements DcbAppender {
     @Override
     public CompletableFuture<DcbAppender> deleteEvent(long eventSequence) {
         long seq = nextSequence();
-        return transformationStream.deleteEvent(eventSequence, seq)
-                                   .thenApply(unused -> acknowledged());
+        return track(transformationStream.deleteEvent(eventSequence, seq));
     }
 
     @Override
     public CompletableFuture<DcbAppender> replaceEvent(long eventSequence, Event replacement) {
         long seq = nextSequence();
-        return transformationStream.replaceEvent(eventSequence, replacement, seq)
-                                   .thenApply(unused -> acknowledged());
+        return track(transformationStream.replaceEvent(eventSequence, replacement, seq));
     }
 
     /**
@@ -98,10 +96,20 @@ public class DcbTransformationStreamAppender implements DcbAppender {
         return sequence.incrementAndGet();
     }
 
-    private DcbAppender acknowledged() {
-        unacknowledged.decrementAndGet();
-        checkDone();
-        return this;
+    /**
+     * Tracks the outcome of an action. A failed action cancels the stream, as the transformation misses the action,
+     * which fails the result of {@link #complete()} instead of leaving it waiting for an acknowledgement forever.
+     */
+    private CompletableFuture<DcbAppender> track(CompletableFuture<Void> action) {
+        return action.whenComplete((unused, error) -> {
+                         unacknowledged.decrementAndGet();
+                         if (error != null) {
+                             cancel(error);
+                         } else {
+                             checkDone();
+                         }
+                     })
+                     .thenApply(unused -> this);
     }
 
     private void checkDone() {

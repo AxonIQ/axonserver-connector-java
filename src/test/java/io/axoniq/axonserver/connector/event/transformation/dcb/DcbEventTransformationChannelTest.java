@@ -23,6 +23,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.*;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -214,6 +215,90 @@ class DcbEventTransformationChannelTest {
         assertEquals(2L, service.appliedWithSequence);
     }
 
+    @Test
+    void failureToSendAnActionFailsTransformInsteadOfWaitingForItsAcknowledgement() {
+        server.failOnNext = true;
+
+        CompletableFuture<DcbActiveTransformation> result =
+                testSubject.newTransformation("send fails")
+                           .thenCompose(active -> active.transform(appender -> appender.deleteEvent(1)));
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
+        assertEquals("send failed", e.getCause().getMessage());
+        assertFalse(server.clientCompleted);
+    }
+
+    @Test
+    void eventSourcesCloseTheIteratorWhenTheTransformerFails() {
+        CloseableIterator iterator = new CloseableIterator(LongStream.range(0, 6)
+                                                                     .mapToObj(this::sequencedEvent)
+                                                                     .iterator());
+
+        CompletableFuture<EventTransformation> result =
+                DcbEventSources.fromIterable(() -> iterator)
+                               .filter(e -> true)
+                               .transform("throwing", (event, appender) -> {
+                                   if (event.getSequence() == 2) {
+                                       throw new IllegalStateException("transformer failed");
+                                   }
+                                   appender.deleteEvent(event.getSequence());
+                               })
+                               .execute(() -> testSubject);
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
+        assertEquals("transformer failed", e.getCause().getMessage());
+        assertTrue(iterator.closed, "iterator should be closed when the transformer fails");
+        assertNull(service.appliedWithSequence);
+    }
+
+    @Test
+    void eventSourcesTransformOnADedicatedThread() throws Exception {
+        List<String> threads = new CopyOnWriteArrayList<>();
+
+        DcbEventSources.fromIterable(List.of(sequencedEvent(0)))
+                       .transform("record thread", (event, appender) -> {
+                           threads.add(Thread.currentThread().getName());
+                           appender.deleteEvent(event.getSequence());
+                       })
+                       .execute(() -> testSubject)
+                       .get(1, TimeUnit.SECONDS);
+
+        assertEquals(1, threads.size());
+        assertTrue(threads.get(0).startsWith("DcbEventTransformer-"), threads.get(0));
+    }
+
+    private SequencedEvent sequencedEvent(long sequence) {
+        return SequencedEvent.newBuilder()
+                             .setSequence(sequence)
+                             .setEvent(event("event-" + sequence))
+                             .build();
+    }
+
+    private static class CloseableIterator implements Iterator<SequencedEvent>, AutoCloseable {
+
+        private final Iterator<SequencedEvent> delegate;
+        private volatile boolean closed;
+
+        private CloseableIterator(Iterator<SequencedEvent> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return delegate.hasNext();
+        }
+
+        @Override
+        public SequencedEvent next() {
+            return delegate.next();
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+
     private static Event event(String name) {
         return Event.newBuilder()
                     .setIdentifier(name)
@@ -253,6 +338,7 @@ class DcbEventTransformationChannelTest {
 
         private final List<TransformRequest> received = new CopyOnWriteArrayList<>();
         private volatile boolean autoAck = true;
+        private volatile boolean failOnNext;
         private volatile boolean clientCompleted;
         private volatile Throwable clientError;
         private StreamObserver<TransformRequestAck> acks;
@@ -262,6 +348,9 @@ class DcbEventTransformationChannelTest {
             return new StreamObserver<>() {
                 @Override
                 public void onNext(TransformRequest request) {
+                    if (failOnNext) {
+                        throw new IllegalStateException("send failed");
+                    }
                     received.add(request);
                     if (autoAck) {
                         ack(request.getSequence());
