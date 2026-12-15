@@ -46,8 +46,12 @@ public class DefaultActiveTransformation implements ActiveTransformation {
     public CompletableFuture<ActiveTransformation> transform(Transformer transformer) {
         TransformationStream transformationStream = service.transformationStream(transformationId); //open stream
         TransformationStreamAppender appender = new TransformationStreamAppender(transformationStream, currentSequence);
-        transformer.transform(appender); //execute transformation
-        return appender.complete()           //close stream
+        try {
+            transformer.transform(appender); //execute transformation
+        } catch (RuntimeException e) {
+            appender.cancel(e);
+        }
+        return appender.complete()           //close stream once all requests are acknowledged
                        .thenApply(seq -> new DefaultActiveTransformation(transformationId,
                                                                          seq,
                                                                          service));

@@ -112,6 +112,16 @@ public interface EventTransformationService {
         void complete();
 
         /**
+         * Cancels the stream from the client side, failing all pending requests with the given {@code cause}. The
+         * default implementation completes the stream.
+         *
+         * @param cause the reason for cancelling the stream
+         */
+        default void cancel(Throwable cause) {
+            complete();
+        }
+
+        /**
          * Resister a callback function that is invoked when the stream is completed by Axon Server.
          *
          * @param onCompleted the callback function invoked when the stream is completed by Axon Server.
