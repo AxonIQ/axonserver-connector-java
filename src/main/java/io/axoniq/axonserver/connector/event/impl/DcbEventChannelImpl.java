@@ -13,6 +13,9 @@ import io.axoniq.axonserver.connector.AxonServerException;
 import io.axoniq.axonserver.connector.ErrorCategory;
 import io.axoniq.axonserver.connector.ResultStream;
 import io.axoniq.axonserver.connector.event.DcbEventChannel;
+import io.axoniq.axonserver.connector.event.transformation.dcb.DcbEventTransformationChannel;
+import io.axoniq.axonserver.connector.event.transformation.dcb.impl.DcbEventTransformationChannelImpl;
+import io.axoniq.axonserver.connector.event.transformation.dcb.impl.grpc.GrpcDcbEventTransformationService;
 import io.axoniq.axonserver.connector.impl.AbstractAxonServerChannel;
 import io.axoniq.axonserver.connector.impl.AbstractBufferedStream;
 import io.axoniq.axonserver.connector.impl.AxonServerManagedChannel;
@@ -81,6 +84,7 @@ public class DcbEventChannelImpl extends AbstractAxonServerChannel<Void> impleme
     private final DcbEventStoreGrpc.DcbEventStoreStub eventStore;
     private final SnapshottedDcbEventStoreGrpc.SnapshottedDcbEventStoreStub snapshottedEventStore;
     private final DcbEventSchedulerGrpc.DcbEventSchedulerStub eventScheduler;
+    private final DcbEventTransformationChannel eventTransformationChannel;
     private final ClientIdentification clientIdentification;
     private final Set<ResultStream<StreamEventsResponse>> buffers = ConcurrentHashMap.newKeySet();
 
@@ -98,6 +102,9 @@ public class DcbEventChannelImpl extends AbstractAxonServerChannel<Void> impleme
         this.eventStore = DcbEventStoreGrpc.newStub(axonServerManagedChannel);
         this.snapshottedEventStore = SnapshottedDcbEventStoreGrpc.newStub(axonServerManagedChannel);
         this.eventScheduler = DcbEventSchedulerGrpc.newStub(axonServerManagedChannel);
+        this.eventTransformationChannel = new DcbEventTransformationChannelImpl(
+                new GrpcDcbEventTransformationService(axonServerManagedChannel)
+        );
         this.clientIdentification = clientIdentification;
     }
 
@@ -344,6 +351,11 @@ public class DcbEventChannelImpl extends AbstractAxonServerChannel<Void> impleme
         }
         eventScheduler.rescheduleEvent(builder.build(), responseObserver);
         return responseObserver.thenApply(ScheduleToken::getToken);
+    }
+
+    @Override
+    public DcbEventTransformationChannel eventTransformationChannel() {
+        return eventTransformationChannel;
     }
 
 

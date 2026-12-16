@@ -9,6 +9,7 @@
 package io.axoniq.axonserver.connector.event;
 
 import io.axoniq.axonserver.connector.ResultStream;
+import io.axoniq.axonserver.connector.event.transformation.dcb.DcbEventTransformationChannel;
 import io.axoniq.axonserver.grpc.InstructionAck;
 import io.axoniq.axonserver.grpc.event.dcb.AddTagsResponse;
 import io.axoniq.axonserver.grpc.event.dcb.AppendEventsResponse;
@@ -338,6 +339,14 @@ public interface DcbEventChannel {
      * @return a future reference to the token for the new schedule
      */
     CompletableFuture<String> reschedule(String scheduleToken, Instant scheduleTime, @Nullable Event event);
+
+    /**
+     * Provides the channel to transform events in this event store: to replace or delete events, identified by their
+     * sequence, and to compact the event store afterwards.
+     *
+     * @return the {@link DcbEventTransformationChannel} for this event store
+     */
+    DcbEventTransformationChannel eventTransformationChannel();
 
     /**
      * Provides operations to interact with a Transaction to append events and a condition onto the Event Store.
