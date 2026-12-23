@@ -39,7 +39,7 @@
         <axonserver.api.version>2026.2.0</axonserver.api.version>
 
         <grpc.version>1.79.0</grpc.version>
-        <protobuf.version>4.37.0</protobuf.version>
+        <protobuf.version>4.37.1</protobuf.version>
 
         <slf4j.version>2.0.16</slf4j.version>
         <log4j.version>2.26.1</log4j.version>
@@ -53,7 +53,7 @@
         <junit.jupiter.version>5.14.5</junit.jupiter.version>
         <mockito.version>5.25.0</mockito.version>
         <testcontainers.version>2.0.5</testcontainers.version>
-        <awaitility.version>4.4.0</awaitility.version>
+        <awaitility.version>4.4.1</awaitility.version>
 
         <httpclient5.version>5.7</httpclient5.version>
         <toxiproxy.version>2.1.11</toxiproxy.version>
